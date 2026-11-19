@@ -4,6 +4,7 @@
 
 #include "PSBMedia.h"
 
+#include "StorageIntf.h"
 #include "UtilStreams.h"
 #include "MsgIntf.h"
 
@@ -11,11 +12,14 @@
 
 namespace PSB {
     void PSBMedia::NormalizeDomainName(ttstr &name) {
-        tjs_int dotIndex = name.IndexOf(TJS_W('.'));
-        if(dotIndex == -1)
-            return;
-        name = name.SubString(0, dotIndex) +
-            name.SubString(dotIndex, name.GetLen()).AsLowerCase();
+        // Games build psb:// URLs from the storage BASENAME, lower-cased
+        // (psdlayer.tjs: "psb://" + extractStorageName(storage).toLowerCase()
+        // + "/" + id + ".tlg"). The container name here may arrive as a full
+        // engine path or archive URL ("file://...data.xp3>uipsd/Message.PIMG"),
+        // so reduce it to the basename first — the old first-dot lowercase
+        // mangled full paths ("file://.users/...") and every lookup missed.
+        name = TVPExtractStorageName(name);
+        name.ToLowerCase();
     }
 
     void PSBMedia::NormalizePathName(ttstr &name) {
