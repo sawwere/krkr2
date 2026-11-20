@@ -420,6 +420,64 @@ namespace {
     }
 
     //------------------------------------------------------------------------
+    // Storages.saveOctet(file, octet): write octet bytes to storage.
+    // krkrz core API missing from this port; the game's voice-index save
+    // (voicemode.tjs store) ends with it — without it the pack octet was
+    // computed but never written.
+    class tSaveOctetFunction : public tTJSDispatch {
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+            if(numparams < 2)
+                return TJS_E_BADPARAMCOUNT;
+            if(result)
+                result->Clear();
+            if(param[1]->Type() != tvtOctet)
+                return TJS_E_INVALIDPARAM;
+            const tTJSVariantOctet *o = param[1]->AsOctetNoAddRef();
+            tjs_uint size = o ? o->GetLength() : 0;
+            ttstr name(TVPNormalizeStorageName(ttstr(*param[0])));
+            tTJSBinaryStream *st = nullptr;
+            try {
+                st = TVPCreateBinaryStreamForWrite(name, "");
+                if(!st)
+                    TVPThrowExceptionMessage(TJS_W("cannot open file: %1"),
+                                             name);
+                if(size)
+                    st->Write(o->GetData(), size);
+                delete st;
+                st = nullptr;
+            } catch(...) {
+                delete st;
+                throw;
+            }
+            return TJS_S_OK;
+        }
+    };
+
+    // Storages.loadOctet(file) -> Octet: read the whole storage into an
+    // octet (krkrz core API).
+    class tLoadOctetFunction : public tTJSDispatch {
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+            if(numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+            std::vector<tjs_uint8> file;
+            if(ReadStorageBytes(ttstr(*param[0]), file))
+                *result = tTJSVariant(file.data(), (tjs_uint)file.size());
+            else if(result)
+                result->Clear();
+            return TJS_S_OK;
+        }
+    };
+
     // Scripts.saveDataPack(file, data, info?, thumb?) -> Octet
     //
     // File layout: [thumbnail image bytes if thumb given] [blob] [footer]
@@ -581,10 +639,10 @@ namespace {
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00,
             0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
             0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-            0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41,
-            0x54, 0x78, 0x9C, 0x62, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00,
-            0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-            0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+            0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0B, 0x49, 0x44, 0x41,
+            0x54, 0x78, 0xDA, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05,
+            0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00,
+            0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
         };
 
         tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
@@ -811,6 +869,12 @@ static void PostRegistCallback() {
                                       TJS_STATICMEMBER);
             TJSNativeClassRegisterNCM(
                 cls, TJS_W("dirlist"), new tDirListFunction(),
+                cls->getClassName().c_str(), nitMethod, TJS_STATICMEMBER);
+            TJSNativeClassRegisterNCM(
+                cls, TJS_W("saveOctet"), new tSaveOctetFunction(),
+                cls->getClassName().c_str(), nitMethod, TJS_STATICMEMBER);
+            TJSNativeClassRegisterNCM(
+                cls, TJS_W("loadOctet"), new tLoadOctetFunction(),
                 cls->getClassName().c_str(), nitMethod, TJS_STATICMEMBER);
         }
     }
