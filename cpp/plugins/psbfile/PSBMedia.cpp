@@ -26,12 +26,39 @@ namespace PSB {
         // province(_p), mask(_m)
     }
 
+    bool PSBMedia::ensureResource(const ttstr &name) {
+        if(_resources.find(name.AsStdString()) != _resources.end())
+            return true;
+        if(!_lazyLoader)
+            return false;
+        // the URL's first path component names the container
+        // ("psb://message.pimg/5576.tlg" -> "message.pimg"); parse it once
+        ttstr container = name;
+        tjs_int slash = container.IndexOf(TJS_W('/'));
+        if(slash < 0)
+            return false;
+        container = container.SubString(0, slash);
+        std::string key = container.AsStdString();
+        if(_lazyLoadedContainers.count(key))
+            return false; // already tried and missed
+        _lazyLoadedContainers.insert(key);
+        return _lazyLoader(container);
+    }
+
     bool PSBMedia::CheckExistentStorage(const ttstr &name) {
+        if(_resources.find(name.AsStdString()) != _resources.end())
+            return true;
+        ensureResource(name);
         return _resources.find(name.AsStdString()) != _resources.end();
     }
 
     tTJSBinaryStream *PSBMedia::Open(const ttstr &name, tjs_uint32 flags) {
-        const auto found = _resources.find(name.AsStdString());
+        auto found = _resources.find(name.AsStdString());
+        if((flags & TJS_BS_ACCESS_MASK) != TJS_BS_READ ||
+           found == _resources.end()) {
+            ensureResource(name);
+            found = _resources.find(name.AsStdString());
+        }
         if((flags & TJS_BS_ACCESS_MASK) != TJS_BS_READ ||
            found == _resources.end())
             TVPThrowExceptionMessage(TVPCannotOpenStorage, name);

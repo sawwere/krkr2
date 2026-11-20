@@ -80,6 +80,26 @@ namespace PSB {
         }
 
         psbMedia = new PSBMedia();
+        // Lazy container loading: some games build psb:// URLs for containers
+        // they never load through PSBFile themselves (e.g. message window UI
+        // state restored from a save). On the first lookup
+        // miss, parse the container named in the URL and register its
+        // resources.
+        psbMedia->setLazyLoader([](const ttstr &container) {
+            try {
+                PSBFile psb;
+                if(!psb.loadPSBFile(container))
+                    return false;
+                registerRootResources(container, psb);
+                G_PluginLog.info("psb media lazily loaded container: {}",
+                                 container.AsStdString());
+                return true;
+            } catch(const std::exception &ex) {
+                G_PluginLog.error("psb media lazy load failed for {}: {}",
+                                  container.AsStdString(), ex.what());
+                return false;
+            }
+        });
         TVPRegisterStorageMedia(psbMedia);
         psbMedia->Release();
         G_PluginLog.info("initPsbFile");

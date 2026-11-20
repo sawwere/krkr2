@@ -6,6 +6,9 @@
 #include "PSBValue.h"
 #include "StorageIntf.h"
 
+#include <functional>
+#include <set>
+
 namespace PSB {
     class PSBMedia : public iTVPStorageMedia {
     public:
@@ -39,8 +42,20 @@ namespace PSB {
         void add(const std::string &name,
                  const std::shared_ptr<PSBResource> &resource);
 
+        // Set a callback that parses a not-yet-loaded container (used for
+        // lazy registration on the first psb:// lookup miss).
+        void setLazyLoader(std::function<bool(const ttstr &)> loader) {
+            _lazyLoader = std::move(loader);
+        }
+
     private:
+        // look up `name`, and on a miss parse the container named by the
+        // first path component once, then retry
+        bool ensureResource(const ttstr &name);
+
         int _ref = 0;
         std::unordered_map<std::string, PSBResource> _resources;
+        std::function<bool(const ttstr &)> _lazyLoader;
+        std::set<std::string> _lazyLoadedContainers;
     };
 } // namespace PSB
