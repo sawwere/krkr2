@@ -24,8 +24,14 @@ static bool TVPCopyFolder(const std::string &from, const std::string &to) {
 
 bool TVPCopyFile(const std::string &from, const std::string &to) {
     FILE *fFrom = fopen(from.c_str(), "rb");
-    if(!fFrom) { // try folder copy
-        return TVPCopyFolder(from, to);
+    if(!fFrom) {
+        // NOTE: do NOT fall back to TVPCopyFolder here. This is a file copy;
+        // when the source failed to open, silently creating the destination
+        // as a DIRECTORY poisoned save paths (e.g. an empty folder named
+        // "datasc.ksd" made the config unreadable and the game's failed-save
+        // retry hook froze the boot). Callers that want a folder copy call
+        // TVPCopyFolder explicitly.
+        return false;
     }
     FILE *fTo = fopen(to.c_str(), "wb");
     if(!fTo) {
