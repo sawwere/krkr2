@@ -3,6 +3,7 @@ project(TestPlugins LANGUAGES CXX)
 
 set(SOURCES
         psbfile-dll.cpp
+        packinone-dll.cpp
 )
 
 string(REPLACE ".cpp" "" BASENAMES_SOURCES "${SOURCES}")
@@ -26,3 +27,6 @@ foreach(name ${ALL_TARGETS})
     target_include_directories(${name} PRIVATE "${TEST_CONFIG_DIR}")
     catch_discover_tests(${name})
 endforeach()
+
+find_package(lz4 CONFIG REQUIRED)
+target_link_libraries(packinone-dll PRIVATE lz4::lz4)

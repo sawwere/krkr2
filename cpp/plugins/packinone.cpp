@@ -18,15 +18,14 @@
 //     Scripts.makeDataPackDigest(data, seed, salt)    -> int
 //     Scripts.makeDataPackThumb(thumb, ext, quality, component) -> Octet
 //
-// The original on-disk format ("TJS/4s0" magic; per-file seed; encrypted,
-// LZ4-compressed payload) is
-// NOT reproduced. Files written here use a self-consistent container
-// ("K2DP" TLV tree, optionally prefixed by thumbnail image bytes and
-// terminated by a "K2D1"+length footer) which round-trips through
-// loadDataPack; loading an original-format file returns void (callers guard
-// for that). The hash-name archive protection of the original DLL is also
-// not implemented; archives protected that way still reduce to their error
-// stub.
+// loadDataPack reads two container formats: the original plugin's own
+// "TJS/4s0" pack (per-file seed, Blake2s/ChaCha crypt filter, chunked LZ4,
+// check-byte variant archive — decoded in packinone_datapack.cpp), and a
+// self-consistent "K2DP" container written by saveDataPack here (TLV tree,
+// optionally prefixed by thumbnail image bytes and terminated by a
+// "K2D1"+length footer). Unrecognized data returns void (callers guard for
+// that). The hash-name archive protection of the original DLL is not
+// implemented; archives protected that way still reduce to their error stub.
 //---------------------------------------------------------------------------
 #include "tp_stub.h"
 #include "ncbind.hpp"
@@ -35,6 +34,7 @@
 #include "tjsDictionary.h"
 #include "BinaryStream.h"
 #include "impl/LayerImpl.h"
+#include "packinone_datapack.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -549,7 +549,8 @@ namespace {
 
     //------------------------------------------------------------------------
     // Scripts.loadDataPack(file, opts?) -> Dictionary/Array/... or void
-    // opts (outeriv etc.) is accepted and ignored.
+    // opts may carry `nocheck` (bool) and `outeriv` (string or octet) which
+    // replaces the embedded IV of an original-format pack.
     //------------------------------------------------------------------------
     class tLoadDataPackFunction : public tTJSDispatch {
         tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
@@ -565,9 +566,53 @@ namespace {
             if(result)
                 result->Clear();
 
+            bool nocheck = false;
+            std::vector<tjs_uint8> outeriv;
+            if(numparams >= 2 && param[1]->Type() == tvtObject) {
+                iTJSDispatch2 *opts = param[1]->AsObjectNoAddRef();
+                tTJSVariant v;
+                if(opts && TJS_SUCCEEDED(opts->PropGet(
+                               TJS_MEMBERMUSTEXIST, TJS_W("nocheck"), nullptr,
+                               &v, opts)))
+                    nocheck = v.Type() != tvtVoid && v.AsInteger() != 0;
+                if(opts && TJS_SUCCEEDED(opts->PropGet(
+                               TJS_MEMBERMUSTEXIST, TJS_W("outeriv"), nullptr,
+                               &v, opts))) {
+                    if(v.Type() == tvtOctet) {
+                        const tTJSVariantOctet *o = v.AsOctetNoAddRef();
+                        if(o && o->GetLength())
+                            outeriv.assign(o->GetData(),
+                                           o->GetData() + o->GetLength());
+                    } else if(v.Type() == tvtString) {
+                        // the original converts a string option to its
+                        // UTF-16 bytes including the terminator
+                        ttstr s(v);
+                        const tjs_uint8 *raw = (const tjs_uint8 *)s.c_str();
+                        outeriv.assign(
+                            raw, raw + (s.length() + 1) * sizeof(tjs_char));
+                    }
+                }
+            }
+
             std::vector<tjs_uint8> file;
             if(!ReadStorageBytes(ttstr(*param[0]), file))
                 return TJS_S_OK; // void
+
+            // original-format pack ("TJS/" / "TJS\" magic)
+            if(file.size() >= 16 && (memcmp(file.data(), "TJS/", 4) == 0 ||
+                                     memcmp(file.data(), "TJS\\", 4) == 0)) {
+                try {
+                    tTJSVariant out;
+                    OriginalPack::DecodeOriginalPack(
+                        file.data(), file.size(),
+                        outeriv.empty() ? nullptr : &outeriv, nocheck, out);
+                    if(result)
+                        *result = out;
+                } catch(const std::exception &e) {
+                    TVPThrowExceptionMessage(TJS_W("%1"), ttstr(e.what()));
+                }
+                return TJS_S_OK;
+            }
 
             if(file.size() < 8)
                 return TJS_S_OK;
@@ -577,8 +622,7 @@ namespace {
             const tjs_uint8 *end = begin + file.size();
             const tjs_uint8 *foot = end - 8;
             if(memcmp(foot, DP_FOOTER_MAGIC, 4) != 0)
-                return TJS_S_OK; // not ours; original "TJS/4s0" packs also end
-                                 // here as void (unsupported, documented)
+                return TJS_S_OK; // not ours
             tjs_uint32 blobLen;
             if(!GetU32(foot + 4, end, blobLen) ||
                (tjs_uint32)(foot - begin) < blobLen)

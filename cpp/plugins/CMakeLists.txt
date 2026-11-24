@@ -25,6 +25,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     LayerExBase.cpp
     xp3filter.cpp
     packinone.cpp
+    packinone_datapack.cpp
     glitcheffect.cpp
 )
 
