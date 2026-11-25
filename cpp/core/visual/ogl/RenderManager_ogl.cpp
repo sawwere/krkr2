@@ -1830,6 +1830,16 @@ public:
 
     void AsTarget() override {
         SyncPixel();
+        // rendering into the texture makes the CPU-side read-back cache
+        // stale: drop it so later GetScanLineForRead re-fetches the fresh GL
+        // content instead of resurrecting an outdated snapshot (a stale
+        // snapshot taken from a fresh, uninitialized texture re-uploads as a
+        // large white rectangle over the layer)
+        if(PixelData) {
+            delete[] PixelData;
+            PixelData = nullptr;
+            IsTextureDirty = false;
+        }
         TVPSetRenderTarget(texture);
     }
 };

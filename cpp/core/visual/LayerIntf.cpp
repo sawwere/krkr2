@@ -1012,7 +1012,6 @@ void tTJSNI_BaseLayer::ApplyLightContrast(tjs_int brightness_offset,
         return;
     }
 
-
     tjs_uint image_width = GetImageWidth();
     tjs_uint image_height = GetImageHeight();
 
@@ -1022,132 +1021,77 @@ void tTJSNI_BaseLayer::ApplyLightContrast(tjs_int brightness_offset,
         return;
     }
 
-    void *buffer_raw = GetMainImagePixelBufferForWrite();
-    if(!buffer_raw) {
-        TVPAddLog(TJS_W("BaseLayer::ApplyLightContrast: Failed to get main "
-                        "image pixel buffer for writing."));
-        return;
-    }
-
-    tjs_uint8 *pixel_buffer_base = static_cast<tjs_uint8 *>(buffer_raw);
-    tjs_int pitch = GetMainImagePixelBufferPitch();
-    const int bytes_per_pixel = 4; // 假设 32-bit ARGB
-
-    // 对比度调整因子计算
-    // contrast_value: 假设范围是 -100 到 100 (一个常见的范围)
-    // 映射到更适合公式的值，例如 -255 到 255 (如果 contrast_value 定义如此)
-    // 如果 contrast_value 就是 -255 到 255，则不需要映射
-    // 这里我们假设 contrast_value 是一个可以直接用于公式的标度
-    // 一个常用的对比度公式因子:
-    // contrast_value 一般范围在 -255 到 255. 0 是无变化.
-    // 我们需要将其转换为一个乘法因子。
-    // 如果 contrast_value 为 C (范围 -255 到 255):
-    // factor = (259.0 * (C + 255.0)) / (255.0 * (259.0 - C));
-    // 如果 C 为 0, factor = (259*255)/(255*259) = 1 (无变化)
-    // 如果 C 为 255, factor = (259*510)/(255*4) = 129.5 (最大对比度) -
-    // 这个公式可能需要调整或选择其他
-    //
-    // 另一种简单的对比度方法：
-    // factor = (100.0 + contrast_value) / 100.0; // 如果 contrast_value
-    // 是百分比 (-100 to infinity) newColor = factor * (oldColor - 128) + 128;
-    //
-    // 为了简单，我们使用一个可调的 contrast_level (例如 -127 到 127)
-    // float fContrast = 1.0f + (contrast_value / 127.0f); // 假设
-    // contrast_value 在 -127 到 127 如果 contrast_value 在 TJS 中是 0-255
-    // 或类似，你需要先规范化
-
+    // contrast factor: contrast_value range -255..255, 0 = no change
+    // factor = (259 * (C + 255)) / (255 * (259 - C))
     double actual_contrast_factor;
     if(contrast_value == 0) {
         actual_contrast_factor = 1.0;
     } else {
-        // 使用一个更标准化的对比度公式
-        // 让 TJS 传入的 contrast_value 在 -100 到 100 之间
-        // 如果 contrast_value = 0, factor should be 1.0
-        // 如果 contrast_value = 100, factor might be 2.0 (增强对比度)
-        // 如果 contrast_value = -100, factor might be 0.0 (降低对比度到灰色)
-        // 我们需要定义 contrast_value 的含义。假设它是一个百分比调整。
-        // 例如, 0 = no change, 100 = double contrast range, -100 = flatten to
-        // grey 一个简单的线性映射： if contrast_value in [-100, 100]
-        // mapped_contrast = (contrast_value + 100.0) / 100.0; // range [0, 2]
-        // This is not standard.
-        // Let's use the formula: Factor = (259 * (Contrast + 255)) / (255 *
-        // (259 - Contrast)) Where Contrast is in [-255, 255]. If your TJS
-        // FaceContrast is, say, 0-100, you need to map it. Example mapping: if
-        // FaceContrast is 0..100 (0=normal, 100=max) then C_formula =
-        // FaceContrast * 2.55; (maps 100 to 255) If FaceContrast is -100..100
-        // (0=normal) then C_formula = FaceContrast * 2.55;
-
-        // 我们假设 TJS 传入的 contrast_value 就是公式中的 C (范围 -255 到 255)
         if(contrast_value > 255)
             contrast_value = 255;
         if(contrast_value < -255)
             contrast_value = -255;
 
-        if(contrast_value == 255) { // 避免除以零或接近零
+        if(contrast_value == 255) { // avoid divide-by-near-zero
             actual_contrast_factor =
-                259.0 * (255.0 + 255.0) / (255.0 * (259.0 - 254.9)); // 近似
+                259.0 * (255.0 + 255.0) / (255.0 * (259.0 - 254.9));
         } else if(contrast_value == -255) {
-            actual_contrast_factor = 0; // 变成灰色
+            actual_contrast_factor = 0; // flatten to grey
         } else {
             actual_contrast_factor = (259.0 * (contrast_value + 255.0)) /
                 (255.0 * (259.0 - contrast_value));
         }
     }
 
-
-    for(tjs_uint y = 0; y < image_height; ++y) {
-        tjs_uint8 *current_scanline_ptr = pixel_buffer_base + (y * pitch);
-        for(tjs_uint x = 0; x < image_width; ++x) {
-            tjs_uint32 *current_pixel_val_ptr = reinterpret_cast<tjs_uint32 *>(
-                current_scanline_ptr + x * bytes_per_pixel);
-            tjs_uint32 original_color = *current_pixel_val_ptr;
-
-            tjs_uint8 a_comp = (original_color >> 24) & 0xFF;
-            tjs_uint8 r_comp = (original_color >> 16) & 0xFF;
-            tjs_uint8 g_comp = (original_color >> 8) & 0xFF;
-            tjs_uint8 b_comp = original_color & 0xFF;
-
-            // 1. 应用亮度调整
-            tjs_int r_bright = static_cast<tjs_int>(r_comp) + brightness_offset;
-            tjs_int g_bright = static_cast<tjs_int>(g_comp) + brightness_offset;
-            tjs_int b_bright = static_cast<tjs_int>(b_comp) + brightness_offset;
-
-            // Clamp brightness adjusted values
-            r_bright = (r_bright < 0) ? 0 : ((r_bright > 255) ? 255 : r_bright);
-            g_bright = (g_bright < 0) ? 0 : ((g_bright > 255) ? 255 : g_bright);
-            b_bright = (b_bright < 0) ? 0 : ((b_bright > 255) ? 255 : b_bright);
-
-            // 2. 应用对比度调整 (在亮度调整后的值上)
-            double r_contrast =
-                actual_contrast_factor * (r_bright - 128.0) + 128.0;
-            double g_contrast =
-                actual_contrast_factor * (g_bright - 128.0) + 128.0;
-            double b_contrast =
-                actual_contrast_factor * (b_bright - 128.0) + 128.0;
-
-            // Clamp contrast adjusted values
-            r_comp = static_cast<tjs_uint8>(
-                (r_contrast < 0) ? 0 : ((r_contrast > 255) ? 255 : r_contrast));
-            g_comp = static_cast<tjs_uint8>(
-                (g_contrast < 0) ? 0 : ((g_contrast > 255) ? 255 : g_contrast));
-            b_comp = static_cast<tjs_uint8>(
-                (b_contrast < 0) ? 0 : ((b_contrast > 255) ? 255 : b_contrast));
-
-            *current_pixel_val_ptr = (static_cast<tjs_uint32>(a_comp) << 24) |
-                (static_cast<tjs_uint32>(r_comp) << 16) |
-                (static_cast<tjs_uint32>(g_comp) << 8) |
-                static_cast<tjs_uint32>(b_comp);
-        }
+    if(actual_contrast_factor == 1.0 && brightness_offset == 0) {
+        // identity correction: the games commonly pass (0, 0) as part of
+        // image-tag processing; touching the pixels at all is both wasteful
+        // and dangerous -- a read-modify-write through the texture scanline
+        // cache desyncs the CPU-side cache from the GPU texture (a fresh
+        // texture reads back uninitialized memory which then gets uploaded,
+        // observed as a large white rectangle covering the layer)
+        return;
     }
+
+    // full-buffer read-modify-write with an explicit Update upload: raw
+    // scanline-pointer writes on GL-backend textures only reach the CPU-side
+    // cache and the GPU texture is not coherently refreshed
+    tjs_int pitch = MainImage->GetPitchBytes();
+    const tjs_uint8 *base = (const tjs_uint8 *)MainImage->GetScanLine(0);
+    if(!base) {
+        TVPAddLog(TJS_W("BaseLayer::ApplyLightContrast: Failed to get main "
+                        "image pixel buffer for writing."));
+        return;
+    }
+    std::vector<tjs_uint32> buf((size_t)image_width * image_height);
+    for(tjs_uint y = 0; y < image_height; y++)
+        memcpy(&buf[(size_t)y * image_width], base + (size_t)y * pitch,
+               (size_t)image_width * 4);
+
+    // pixel packing is 0xAABBGGRR (R in the low byte, per TVP_REVRGB)
+    for(auto &p : buf) {
+        tjs_int r_comp = (tjs_int)(p & 0xFF);
+        tjs_int g_comp = (tjs_int)((p >> 8) & 0xFF);
+        tjs_int b_comp = (tjs_int)((p >> 16) & 0xFF);
+        const tjs_uint32 a_comp = (p >> 24) & 0xFF;
+
+        // brightness offset, then contrast around 128, clamped
+        auto apply = [actual_contrast_factor, brightness_offset](tjs_int c) -> tjs_uint32 {
+            c += brightness_offset;
+            double v = actual_contrast_factor * (c - 128.0) + 128.0;
+            v = v < 0 ? 0 : (v > 255 ? 255 : v);
+            return (tjs_uint32)(v + 0.5);
+        };
+
+        p = (a_comp << 24) | (apply(r_comp) << 16) | (apply(g_comp) << 8) |
+            apply(b_comp);
+    }
+
+    MainImage->Update(buf.data(), (unsigned int)(image_width * 4), 0, 0,
+                      (tjs_int)image_width, (tjs_int)image_height);
 
     SetImageModified(true);
     Update();
-
-    TVPAddLog(TJS_W("BaseLayer::ApplyLightContrast: Brightness adjusted by ") +
-              ttstr(brightness_offset) + TJS_W(", Contrast factor applied: ") +
-              ttstr(std::to_string(actual_contrast_factor)) +
-              TJS_W(" (from input contrast_value: ") + ttstr(contrast_value) +
-              TJS_W(")"));
 }
 
 //---------------------------------------------------------------------------
@@ -7790,6 +7734,7 @@ void tTJSNI_BaseLayer::StartTransition(const ttstr &name, bool withchildren,
         // find transition handler
         pro = TVPFindTransHandlerProvider(name);
         // this may raise an exception
+
 
         // check selfupdate member of 'options'
         tTJSVariant var;
