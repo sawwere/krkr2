@@ -1234,6 +1234,26 @@ void tTVPScrollDivisibleData::Blend(tTVPScrollTransFrom from,
 //---------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
+// "glitch" transition: some releases perform their system/scene transitions
+// with a glitch-effect transition handler normally registered by their
+// GlitchEffect.dll. We do not reproduce the aesthetic, so this alias serves
+// the request silently as a crossfade instead of popping up the
+// "cannot find transition handler" warning and falling back.
+//---------------------------------------------------------------------------
+class tTVPGlitchAliasTransHandlerProvider
+    : public tTVPCrossFadeTransHandlerProvider {
+public:
+    tjs_error GetName(
+        /*out*/ const tjs_char **name) override {
+        if(name) {
+            *name = TJS_W("glitch");
+            return TJS_S_OK;
+        }
+        return TJS_E_FAIL;
+    }
+};
+
+//---------------------------------------------------------------------------
 static void TVPRegisterDefaultTransHandlerProvider() {
     // register default internal transition handler providers.
 
@@ -1248,6 +1268,10 @@ static void TVPRegisterDefaultTransHandlerProvider() {
     prov->Release();
 
     prov = new tTVPScrollTransHandlerProvider();
+    TVPAddTransHandlerProvider(prov);
+    prov->Release();
+
+    prov = new tTVPGlitchAliasTransHandlerProvider();
     TVPAddTransHandlerProvider(prov);
     prov->Release();
 }
