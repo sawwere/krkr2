@@ -4,6 +4,7 @@
 #include "MainScene.h"
 #include "HostLifecycle.h"
 #include "Platform.h"
+#include "platform/desktop/CCGLViewImpl-desktop.h"
 #if KRKR2_USE_COCOS_UI
 #include "ui/MainFileSelectorForm.h"
 #endif
@@ -55,12 +56,25 @@ bool TVPAppDelegate::applicationDidFinishLaunching() {
 #if (CC_TARGET_PLATFORM == CC_PLATFORM_WIN32) ||                               \
     (CC_TARGET_PLATFORM == CC_PLATFORM_MAC) ||                                 \
     (CC_TARGET_PLATFORM == CC_PLATFORM_LINUX)
+        // resizable shell window: the SHOW_ALL policy scales the whole
+        // canvas (UI and game letterboxing) on framebuffer-size changes
         glview = cocos2d::GLViewImpl::createWithRect(
             "krkr2",
             cocos2d::Rect(0, 0, designResolutionSize.width,
-                          designResolutionSize.height));
+                          designResolutionSize.height),
+            1.0f, true);
 #else
         glview = cocos2d::GLViewImpl::create("krkr2");
+#endif
+#if (CC_TARGET_PLATFORM == CC_PLATFORM_MAC) ||                                 \
+    (CC_TARGET_PLATFORM == CC_PLATFORM_LINUX)
+        // keep a usable minimum shell size (matches the design resolution)
+        if(auto *impl = dynamic_cast<cocos2d::GLViewImpl *>(glview)) {
+            glfwSetWindowSizeLimits(impl->getWindow(),
+                                    designResolutionSize.width,
+                                    designResolutionSize.height,
+                                    GLFW_DONT_CARE, GLFW_DONT_CARE);
+        }
 #endif
         director->setOpenGLView(glview);
 #if CC_TARGET_PLATFORM == CC_PLATFORM_WIN32
