@@ -328,16 +328,21 @@ namespace Csd {
 
         const auto titleBtn =
             Button::create("img/empty.png", "img/gray.png", "img/empty.png");
-        auto *l = Label::create();
-        l->setSystemFontName("NotoSansCJK-Regular.ttc");
+        // title label must use the bundled font via the TTF path: a plain
+        // Label + setSystemFontName(<font file>) fails the system-font lookup
+        // and renders corrupted glyphs
+        const int titleFontSize =
+            std::min(ctx.fontSize(64, CW),
+                     static_cast<int>(titleSize.height * 0.65f));
+        cocos2d::TTFConfig titleTtf("NotoSansCJK-Regular.ttc", titleFontSize);
+        auto *l = Label::createWithTTF(titleTtf, "",
+                                       TextHAlignment::CENTER);
         titleBtn->ignoreContentAdaptWithSize(false);
         titleBtn->setTitleLabel(l);
         titleBtn->setName("title");
         titleBtn->setContentSize(titleSize);
         titleBtn->setPosition(Vec2(titleX, yCenter));
         titleBtn->setAnchorPoint(Vec2(0, 0.5f));
-        titleBtn->setTitleFontSize(std::min(
-            ctx.fontSize(64, CW), static_cast<int>(titleSize.height * 0.65f)));
         titleBtn->setTitleAlignment(TextHAlignment::CENTER,
                                     TextVAlignment::CENTER);
         titleBtn->setTouchEnabled(true);
@@ -389,16 +394,21 @@ namespace Csd {
         // 中间标题按钮
         const auto titleBtn =
             Button::create("img/empty.png", "img/gray.png", "img/empty.png");
-        cocos2d::Label *l = cocos2d::Label::create();
-        l->setSystemFontName("NotoSansCJK-Regular.ttc");
+        // title label must use the bundled font via the TTF path: a plain
+        // Label + setSystemFontName(<font file>) fails the system-font lookup
+        // and renders corrupted glyphs
+        const int titleFontSize =
+            std::min(ctx.fontSize(64, CW),
+                     static_cast<int>(titleSize.height * 0.65f));
+        cocos2d::TTFConfig titleTtf("NotoSansCJK-Regular.ttc", titleFontSize);
+        cocos2d::Label *l = Label::createWithTTF(
+            titleTtf, "", cocos2d::TextHAlignment::CENTER);
         titleBtn->ignoreContentAdaptWithSize(false);
         titleBtn->setTitleLabel(l);
         titleBtn->setName("title");
         titleBtn->setContentSize(titleSize);
         titleBtn->setPosition(cocos2d::Vec2(titleX, yCenter));
         titleBtn->setAnchorPoint(cocos2d::Vec2(0, 0.5));
-        titleBtn->setTitleFontSize(std::min(
-            ctx.fontSize(64, CW), static_cast<int>(titleSize.height * 0.65f)));
         titleBtn->setTitleAlignment(cocos2d::TextHAlignment::CENTER,
                                     cocos2d::TextVAlignment::CENTER);
         titleBtn->setTouchEnabled(true);

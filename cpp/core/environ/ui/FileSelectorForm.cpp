@@ -119,21 +119,23 @@ void TVPBaseFileSelectorForm::ListDir(std::string path) {
     ParentPath = fst;
 
     if(_title) {
-
-        const cocos2d::Size dispSize = _title->getContentSize();
-        const size_t fontSize =
-            _title->getTitleRenderer()->getRenderingFontSize();
-        const size_t pathLen = snd.length();
-        const ptrdiff_t overflowChar =
-            (pathLen * fontSize - dispSize.width) / fontSize;
-        if(overflowChar > 0) {
-            constexpr char suffix[] = "...";
-            const size_t renderCharCount =
-                pathLen - overflowChar - std::size(suffix);
-            const std::string curPath = snd.substr(0, renderCharCount);
-            _title->setTitleText(curPath + suffix);
-        } else {
-            _title->setTitleText(snd);
+        // elide from the start while the rendered title is wider than the
+        // title area: measured with the real label (a few relayouts), not
+        // estimated with a monospace width assumption
+        _title->setTitleText(snd);
+        auto *renderer = _title->getTitleRenderer();
+        if(renderer) {
+            renderer->updateContent();
+            const float avail = _title->getContentSize().width;
+            if(renderer->getContentSize().width > avail) {
+                std::string text = snd;
+                while(text.length() > 4 &&
+                      renderer->getContentSize().width > avail) {
+                    text.erase(0, text.length() / 8 + 1);
+                    _title->setTitleText("..." + text);
+                    renderer->updateContent();
+                }
+            }
         }
     }
 
