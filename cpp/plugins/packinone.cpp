@@ -40,6 +40,9 @@
 #include <filesystem>
 #include <vector>
 
+#include "platform/CCFileUtils.h"
+#include "platform/CCImage.h"
+
 #define NCB_MODULE_NAME TJS_W("PackinOne.dll")
 
 namespace {
@@ -673,12 +676,12 @@ namespace {
 
     //------------------------------------------------------------------------
     // Scripts.makeDataPackThumb(thumb, ext, quality, component) -> Octet
-    // `thumb` may be a storage name (its bytes are passed through) or a Layer
-    // (no pixel access from here — a 1x1 transparent PNG placeholder keeps the
-    // save file a valid viewable image; thumbnails render as a dot).
+    // `thumb` may be a storage name (its bytes are passed through) or a
+    // Layer (screenshot of the primary layer taken by the caller): the
+    // layer pixels are encoded to PNG/JPG via cocos Image.
     //------------------------------------------------------------------------
     class tMakeDataPackThumbFunction : public tTJSDispatch {
-        // 1x1 transparent PNG
+        // 1x1 transparent PNG fallback
         static constexpr tjs_uint8 TINY_PNG[] = {
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00,
             0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
@@ -688,6 +691,55 @@ namespace {
             0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00,
             0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
         };
+
+        // encode a layer's main image as PNG/JPG; cocos Image has no
+        // in-memory encoder, so round-trip through one temp file
+        static bool EncodeLayerThumbnail(iTJSDispatch2 *obj,
+                                         const ttstr &ext,
+                                         std::vector<tjs_uint8> &out) {
+            tTJSNI_Layer *ni = tTJSNI_Layer::FromObject(obj);
+            tTVPBaseTexture *img = ni ? ni->GetMainImage() : nullptr;
+            if(!img)
+                return false;
+            tjs_uint width = img->GetWidth();
+            tjs_uint height = img->GetHeight();
+            if(!width || !height)
+                return false;
+            tjs_int pitch = img->GetPitchBytes();
+            const tjs_uint8 *base = (const tjs_uint8 *)img->GetScanLine(0);
+            if(!base)
+                return false;
+            // pixel packing is 0xAABBGGRR (R in the low byte), which is
+            // exactly RGBA8888 byte order in memory
+            std::vector<tjs_uint8> rgba((size_t)width * height * 4);
+            for(tjs_uint y = 0; y < height; y++)
+                memcpy(&rgba[(size_t)y * width * 4], base + (size_t)y * pitch,
+                       (size_t)width * 4);
+
+            cocos2d::Image image;
+            if(!image.initWithRawData(rgba.data(), (ssize_t)rgba.size(),
+                                      (int)width, (int)height, 8,
+                                      /*preMulti*/ false))
+                return false;
+
+            std::string sext = ext.AsStdString();
+            std::transform(sext.begin(), sext.end(), sext.begin(),
+                           [](unsigned char c) { return (char)tolower(c); });
+            const char *suffix =
+                (sext == "jpg" || sext == "jpeg") ? "jpg" : "png";
+            auto *fu = cocos2d::FileUtils::getInstance();
+            std::string path =
+                fu->getWritablePath() + "krkr2_thumbtmp." + suffix;
+            fu->removeFile(path);
+            if(!image.saveToFile(path, /*isToRGB*/ false))
+                return false;
+            cocos2d::Data data = fu->getDataFromFile(path);
+            fu->removeFile(path);
+            if(data.isNull() || data.getSize() == 0)
+                return false;
+            out.assign(data.getBytes(), data.getBytes() + data.getSize());
+            return true;
+        }
 
         tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
                            tjs_uint32 *hint, tTJSVariant *result,
@@ -704,6 +756,17 @@ namespace {
                     std::vector<tjs_uint8> img;
                     if(ReadStorageBytes(ttstr(*param[0]), img)) {
                         *result = tTJSVariant(img.data(), (tjs_uint)img.size());
+                        return TJS_S_OK;
+                    }
+                } else if(param[0]->Type() == tvtObject) {
+                    ttstr ext(TJS_W("png"));
+                    if(numparams >= 2 && param[1]->Type() == tvtString)
+                        ext = ttstr(*param[1]);
+                    std::vector<tjs_uint8> encoded;
+                    if(EncodeLayerThumbnail(param[0]->AsObjectNoAddRef(), ext,
+                                            encoded)) {
+                        *result = tTJSVariant(encoded.data(),
+                                              (tjs_uint)encoded.size());
                         return TJS_S_OK;
                     }
                 }

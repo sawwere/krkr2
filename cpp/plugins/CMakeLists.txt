@@ -62,6 +62,9 @@ add_definitions(-D__STDC_CONSTANT_MACROS -DTJS_TEXT_OUT_CRLF)
 target_include_directories(${PROJECT_NAME} PUBLIC ${KRKR2PLUGIN_PATH})
 target_link_libraries(${PROJECT_NAME} PUBLIC krkr2core)
 
+find_package(cocos2dx CONFIG REQUIRED)
+target_link_libraries(${PROJECT_NAME} PUBLIC cocos2dx::cocos2d)
+
 add_library(krkr2plugin_api INTERFACE)
 get_target_property(plugin_include_dirs ${PROJECT_NAME} INTERFACE_INCLUDE_DIRECTORIES)
 target_include_directories(krkr2plugin_api INTERFACE ${plugin_include_dirs})
