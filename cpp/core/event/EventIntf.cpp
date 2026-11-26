@@ -217,19 +217,24 @@ void TVPPostEvent(iTJSDispatch2 *source, iTJSDispatch2 *target,
     if(method == TVP_EPT_IMMEDIATE) {
         // the event is delivered immediately
 
-        if(evdisabled)
-            return;
-
-        try {
+        if(!evdisabled) {
             try {
-                tTVPEvent(target, source, eventname, tag, numargs, args, flag)
-                    .Deliver();
+                try {
+                    tTVPEvent(target, source, eventname, tag, numargs, args,
+                              flag)
+                        .Deliver();
+                }
+                TJS_CONVERT_TO_TJS_EXCEPTION
             }
-            TJS_CONVERT_TO_TJS_EXCEPTION
-        }
-        TVP_CATCH_AND_SHOW_SCRIPT_EXCEPTION(TJS_W("immediate event"));
+            TVP_CATCH_AND_SHOW_SCRIPT_EXCEPTION(TJS_W("immediate event"));
 
-        return;
+            return;
+        }
+        // event dispatching is currently disabled: fall through and queue
+        // the event so it is delivered when dispatching is re-enabled.
+        // dropping it here silently breaks completion-event chains (e.g.
+        // onTransitionCompleted fired from within a click handler: the
+        // caller then waits for the completion trigger forever).
     }
 
     if(method == TVP_EPT_REMOVE_POST) {

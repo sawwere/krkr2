@@ -967,6 +967,17 @@ protected:
         glTexImage2D(GL_TEXTURE_2D, 0, internalfmt, intw, inth, 0, pixfmt,
                      GL_UNSIGNED_BYTE, pixel);
 
+        if(!pixel) {
+            // GL leaves texImage2D(nullptr) contents undefined; a fresh
+            // texture must read back as transparent, otherwise early CPU
+            // read-backs (layer caches, transition sources, snapshot
+            // copies) sample garbage white and re-upload it as visible
+            // content
+            TVPSetRenderTarget(texture);
+            glClearColor(0, 0, 0, 0);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+
         internalW = intw;
         internalH = inth;
         _totalVMemSize += internalW * internalH * getPixelSize();

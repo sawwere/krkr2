@@ -1441,6 +1441,8 @@ void tTJSNI_BaseLayer::DumpStructure(int level) {
                   TJS_W(" index=") + ttstr(GetAbsoluteOrderIndex()) +
                   ttstr(ProvinceImage ? TJS_W(" p") : TJS_W("")) + TJS_W(" ") +
                   ttstr(GetTypeNameString()));
+
+
     } catch(...) {
         delete[] indent;
         throw;
@@ -3903,6 +3905,14 @@ void tTJSNI_BaseLayer::AllocateCache() {
     } else {
         CacheBitmap->SetSize(Rect.get_width(), Rect.get_height());
     }
+    // fresh cache memory must not be sampled before the first composition:
+    // GL textures created without pixel data have undefined content (reads
+    // back as garbage white which then gets displayed); layers are
+    // semantically transparent until composed
+    if(CacheBitmap)
+        CacheBitmap->Fill(tTVPRect(0, 0, CacheBitmap->GetWidth(),
+                                   CacheBitmap->GetHeight()),
+                          0);
     CacheRecalcRegion.Or(tTVPRect(0, 0, Rect.get_width(), Rect.get_height()));
 }
 
@@ -7937,6 +7947,16 @@ void tTJSNI_BaseLayer::InternalStopTransition() {
 
         if(TransSrc)
             TransSrc->TransDest = nullptr;
+
+        // invalidate the whole layer after a with-children transition stops:
+        // the transition's last written frame can be an intermediate blend
+        // (e.g. the white peak of a fade-through-white), and once the
+        // transition machinery stops marking the region dirty, nothing else
+        // recomposes the newly staged tree into the composition buffer --
+        // the intermediate frame would stay on screen indefinitely
+        if(TransWithChildren)
+            Update(true);
+
         TransSrc = nullptr;
 
         // release transition handler object

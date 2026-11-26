@@ -726,6 +726,7 @@ private:
 public:
     bool GetCacheEnabled() const { return CacheEnabledCount != 0; }
 
+
     tjs_uint IncCacheEnabledCount();
     tjs_uint DecCacheEnabledCount();
 
