@@ -34,7 +34,9 @@
 #include "tjsArray.h"
 #include "tjsDictionary.h"
 #include "BinaryStream.h"
+#include "impl/LayerImpl.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <vector>
 
@@ -609,6 +611,183 @@ namespace {
         }
     };
 
+    // Layer.clipAlphaRect(x, y, srcLayer, sx, sy, w, h, mode = 0):
+    // Clip this layer with the mask carried by srcLayer's ALPHA channel,
+    // over this layer's current clip rectangle. Same operation as the
+    // layerExBTOA plugin's member (cpp/plugins/layerExBTOA.cpp, ported from
+    // its public sources; docs/reference/plugins.md), which games that link
+    // PackinOne.dll instead never get, so it is provided here too:
+    //
+    //   for every pixel p of the clip rectangle:
+    //     a = p inside the rect and the source ? alpha of the source pixel
+    //                                        : mode (only when 0..255)
+    //     normal layer:   p.alpha = inside ? p.alpha * a / 255 : a
+    //     ltAddAlpha:     every channel of p is multiplied by a / 255
+    //
+    // `mode` is what the pixels outside the rect get: the default 0 erases
+    // them, 255 leaves them alone, and a value outside 0..255 (or none)
+    // leaves the outside untouched. With the rect and the clip rectangle not
+    // overlapping, the whole clip rectangle gets mode.
+    //
+    // These semantics were also read from the shipped PackinOne.dll
+    // (callback 0x100390d0: ltAddAlpha branch, per-pixel helper 0x1002cfc0,
+    // rect clip 0x1002cd20, region = clipLeft/clipTop/clipWidth/clipHeight
+    // through 0x1002f530). Do not re-derive them from the call site: every
+    // mask these games ship (image/facemask.png for the face window, image/
+    // cutin/*_mask*.png for the cutins) is white RGB with the shape in
+    // alpha, so an earlier blue-channel reading inverted the clip and put a
+    // full-screen opaque white rectangle over every character line.
+    //
+    // The game calls it from AffineLayer.onPaint as
+    //   super.clipAlphaRect(cx, cy, _clipImage, 0, 0, iw, ih, 0)
+    // with the mask layer made by loadClipImage; cx/cy may be negative for
+    // off-screen cutins.
+    class tClipAlphaRectFunction : public tTJSDispatch {
+        // c * a / 255, with the original's rounding
+        static tjs_uint32 Multiply(tjs_uint32 c, tjs_uint32 a) {
+            const tjs_uint32 v = c * a;
+            return (v + (v >> 7)) >> 8;
+        }
+
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) override {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+
+            if(result)
+                result->Clear();
+
+            if(numparams < 7)
+                return TJS_E_BADPARAMCOUNT;
+
+            tTJSNI_Layer *dni = tTJSNI_Layer::FromObject(objthis);
+            tTJSNI_Layer *sni =
+                tTJSNI_Layer::FromObject(param[2]->AsObjectNoAddRef());
+            tTVPBaseTexture *dst = dni ? dni->GetMainImage() : nullptr;
+            tTVPBaseTexture *src = sni ? sni->GetMainImage() : nullptr;
+            if(!dst || !src)
+                return TJS_S_OK;
+
+            // 64-bit intermediates: the rect may lie far outside both images
+            const tjs_int64 x = static_cast<tjs_int32>(param[0]->AsInteger());
+            const tjs_int64 y = static_cast<tjs_int32>(param[1]->AsInteger());
+            const tjs_int64 sx = static_cast<tjs_int32>(param[3]->AsInteger());
+            const tjs_int64 sy = static_cast<tjs_int32>(param[4]->AsInteger());
+            const tjs_int64 w = static_cast<tjs_int32>(param[5]->AsInteger());
+            const tjs_int64 h = static_cast<tjs_int32>(param[6]->AsInteger());
+            if(w <= 0 || h <= 0)
+                return TJS_S_OK;
+
+            tjs_int64 mode = -1;
+            if(numparams >= 8 && param[7]->Type() != tvtVoid)
+                mode = param[7]->AsInteger();
+            const bool hasMode = mode >= 0 && mode <= 255;
+
+            const tjs_int64 dW = dst->GetWidth(), dH = dst->GetHeight();
+            const tjs_int64 sW = src->GetWidth(), sH = src->GetHeight();
+
+            // the region worked on: this layer's clip rectangle, within the
+            // image (the rect is given in layer coordinates)
+            const tjs_int64 left = std::max<tjs_int64>(0, dni->GetClipLeft());
+            const tjs_int64 top = std::max<tjs_int64>(0, dni->GetClipTop());
+            const tjs_int64 right =
+                std::min<tjs_int64>(dW,
+                                    static_cast<tjs_int64>(dni->GetClipLeft()) +
+                                        dni->GetClipWidth());
+            const tjs_int64 bottom =
+                std::min<tjs_int64>(dH,
+                                    static_cast<tjs_int64>(dni->GetClipTop()) +
+                                        dni->GetClipHeight());
+            if(left >= right || top >= bottom)
+                return TJS_S_OK;
+
+            // where the rect, the clip rectangle and the source image meet
+            const tjs_int64 x0 = std::max({ left, x, x - sx });
+            const tjs_int64 y0 = std::max({ top, y, y - sy });
+            const tjs_int64 x1 = std::min({ right, x + w, x + sW - sx });
+            const tjs_int64 y1 = std::min({ bottom, y + h, y + sH - sy });
+            const bool overlaps = x0 < x1 && y0 < y1;
+            if(!overlaps && !hasMode)
+                return TJS_S_OK; // nothing to clip by, outside left alone
+
+            const tjs_int dPitch = dst->GetPitchBytes();
+            const tjs_int sPitch = src->GetPitchBytes();
+            const tjs_uint8 *sbase = (const tjs_uint8 *)src->GetScanLine(0);
+            if(!sbase)
+                return TJS_S_OK;
+
+            // snapshot the mask's alpha over the overlap (read-only; also
+            // correct when the source is this very layer)
+            std::vector<tjs_uint8> mask;
+            if(overlaps) {
+                mask.resize(static_cast<size_t>(x1 - x0) * (y1 - y0));
+                size_t index = 0;
+                for(tjs_int64 row = y0; row < y1; ++row) {
+                    const tjs_uint32 *srow =
+                        (const tjs_uint32 *)(sbase +
+                                             static_cast<size_t>(sy + row - y) *
+                                                 sPitch);
+                    for(tjs_int64 col = x0; col < x1; ++col)
+                        mask[index++] =
+                            static_cast<tjs_uint8>(srow[sx + col - x] >> 24);
+                }
+            }
+
+            // copy the image out, transform it, and upload it back in one
+            // piece: a plain GetScanLineForWrite loop is not seen by the GPU
+            // texture on GL/Metal backends (see ModifyLayerImage), and the
+            // whole-image rectangle avoids the partial-rectangle path of the
+            // backend's Update
+            std::vector<tjs_uint32> dbuf(static_cast<size_t>(dW) * dH);
+            const tjs_uint8 *dbase = (const tjs_uint8 *)dst->GetScanLine(0);
+            if(!dbase)
+                return TJS_S_OK;
+            for(tjs_int64 row = 0; row < dH; row++)
+                memcpy(&dbuf[static_cast<size_t>(row) * dW],
+                       dbase + static_cast<size_t>(row) * dPitch,
+                       static_cast<size_t>(dW) * 4);
+
+            const bool additive = dni->GetType() == ltAddAlpha;
+            const tjs_int64 drawLeft = hasMode ? left : x0;
+            const tjs_int64 drawTop = hasMode ? top : y0;
+            const tjs_int64 drawRight = hasMode ? right : x1;
+            const tjs_int64 drawBottom = hasMode ? bottom : y1;
+            const tjs_uint32 outside = static_cast<tjs_uint32>(mode);
+            for(tjs_int64 row = drawTop; row < drawBottom; ++row) {
+                tjs_uint32 *drow = &dbuf[static_cast<size_t>(row) * dW];
+                for(tjs_int64 col = drawLeft; col < drawRight; ++col) {
+                    const bool inside = overlaps && col >= x0 && col < x1 &&
+                        row >= y0 && row < y1;
+                    const tjs_uint32 a = inside
+                        ? mask[static_cast<size_t>(row - y0) * (x1 - x0) +
+                               (col - x0)]
+                        : outside;
+                    const tjs_uint32 pixel = drow[col];
+                    if(additive) {
+                        // premultiplied color has to follow the alpha
+                        tjs_uint32 value = 0;
+                        for(int shift = 0; shift < 32; shift += 8)
+                            value |= Multiply((pixel >> shift) & 255, a)
+                                << shift;
+                        drow[col] = value;
+                    } else {
+                        const tjs_uint32 alpha =
+                            inside ? Multiply(pixel >> 24, a) : a;
+                        drow[col] = (pixel & 0x00ffffff) | (alpha << 24);
+                    }
+                }
+            }
+
+            dst->Update(dbuf.data(), static_cast<unsigned int>(dW * 4), 0, 0,
+                        static_cast<tjs_int>(dW), static_cast<tjs_int>(dH));
+            dni->SetImageModified(true);
+            dni->UpdateByScript();
+            return TJS_S_OK;
+        }
+    };
+
 } // namespace
 
 //---------------------------------------------------------------------------
@@ -656,6 +835,22 @@ static void PostRegistCallback() {
                                       new tMakeDataPackThumbFunction(),
                                       cls->getClassName().c_str(), nitMethod,
                                       TJS_STATICMEMBER);
+        }
+    }
+
+    // Layer (clipAlphaRect: the clip-image member of the games' affine layers;
+    // semantics of the original PackinOne.dll).
+    // NOTE: flags must be 0 (NOT TJS_STATICMEMBER): native-class members are
+    // copied into each instance at creation only when non-static, and this one
+    // is called on Layer instances (layer.clipAlphaRect(...)).
+    tTJSVariant layer;
+    hr = global->PropGet(0, TJS_W("Layer"), nullptr, &layer, global);
+    if(TJS_SUCCEEDED(hr)) {
+        auto *cls = static_cast<tTJSNativeClass *>(layer.AsObjectNoAddRef());
+        if(cls) {
+            TJSNativeClassRegisterNCM(
+                cls, TJS_W("clipAlphaRect"), new tClipAlphaRectFunction(),
+                cls->getClassName().c_str(), nitMethod, 0);
         }
     }
 
