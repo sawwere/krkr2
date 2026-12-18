@@ -33,6 +33,7 @@
 #include "tjsArray.h"
 #include "tjsDictionary.h"
 #include "BinaryStream.h"
+#include "GraphicsLoaderIntf.h"
 #include "impl/LayerImpl.h"
 #include "packinone_datapack.h"
 
@@ -776,6 +777,180 @@ namespace {
         }
     };
 
+    //===========================================================================
+    // Layer: alpha-movie frame post-processing helpers
+    //
+    // This engine family's movies are "alpha movies": the codec decodes the
+    // frame into a layer bitmap of double size — the top (or left) half is
+    // the RGB content, the bottom (or right) half carries the per-pixel mask
+    // in its BLUE channel. The game's GFX_Movie.tjs halves the layer's
+    // display size (bitmap only ever grows; see ImageLayerSizeChanged) and
+    // then, per frame, converts the mask with one of these.
+    //===========================================================================
+
+    // Layer.fillAlpha(value = 255): set the alpha channel of the whole layer
+    // bitmap, preserving RGB. Used for fully opaque movie frames.
+    //
+    // Implementation note: read-modify-write through the CPU cache plus a
+    // bulk tTVPBaseTexture::Update upload. Raw GetScanLineForWrite loops are
+    // not reliable here — on GL/Metal render backends the writes only land
+    // in a CPU-side cache and the GPU texture is not refreshed until some
+    // later engine draw, while immediate reads (getMaskPixel) see stale data.
+    // Pixel packing throughout is 0xAABBGGRR (R in the low byte; blue is
+    // (p >> 16) & 0xff, alpha (p >> 24) & 0xff — per TVP_REVRGB in
+    // iTVPBaseBitmap::SetPointMain and the setMaskPixel round-trip).
+    static void ModifyLayerImage(tTJSNI_Layer *ni,
+                                 void (*fn)(tjs_uint32 *row, tjs_uint width,
+                                            tjs_uint y, void *ctx),
+                                 void *ctx) {
+        tTVPBaseTexture *img = ni ? ni->GetMainImage() : nullptr;
+        if(!img)
+            return;
+        tjs_uint width = img->GetWidth();
+        tjs_uint height = img->GetHeight();
+        if(!width || !height)
+            return;
+        tjs_int pitch = img->GetPitchBytes();
+        std::vector<tjs_uint32> buf((size_t)width * height);
+        const tjs_uint8 *base = (const tjs_uint8 *)img->GetScanLine(0);
+        if(base) {
+            for(tjs_uint y = 0; y < height; y++)
+                memcpy(&buf[(size_t)y * width], base + (size_t)y * pitch,
+                       (size_t)width * 4);
+        }
+        for(tjs_uint y = 0; y < height; y++)
+            fn(&buf[(size_t)y * width], width, y, ctx);
+        img->Update(buf.data(), (unsigned int)(width * 4), 0, 0, (tjs_int)width,
+                    (tjs_int)height);
+        ni->SetImageModified(true);
+        ni->UpdateByScript();
+    }
+
+    class tFillAlphaFunction : public tTJSDispatch {
+        static void ApplyRow(tjs_uint32 *row, tjs_uint width, tjs_uint y,
+                             void *ctx) {
+            tjs_uint32 alpha = *(tjs_uint32 *)ctx;
+            for(tjs_uint x = 0; x < width; x++)
+                row[x] = (row[x] & 0x00ffffff) | (alpha << 24);
+        }
+
+    public:
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+
+            if(result)
+                result->Clear();
+
+            tjs_uint32 alpha = 255;
+            if(numparams >= 1 && param[0]->Type() != tvtVoid)
+                alpha = static_cast<tjs_uint32>(param[0]->AsInteger()) & 0xff;
+
+            ModifyLayerImage(tTJSNI_Layer::FromObject(objthis), ApplyRow,
+                             &alpha);
+            return TJS_S_OK;
+        }
+    };
+
+    // Layer.copyBottomBlueToTopAlpha(): the layer bitmap is W x 2H — copy
+    // the BLUE channel of each bottom-half pixel into the ALPHA channel of
+    // the corresponding top-half pixel (embedded movie mask).
+    class tCopyBottomBlueToTopAlphaFunction : public tTJSDispatch {
+    public:
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+
+            if(result)
+                result->Clear();
+
+            tTJSNI_Layer *ni = tTJSNI_Layer::FromObject(objthis);
+            tTVPBaseTexture *img = ni ? ni->GetMainImage() : nullptr;
+            if(!img)
+                return TJS_S_OK;
+
+            tjs_uint width = img->GetWidth();
+            tjs_uint height = img->GetHeight();
+            if(height < 2)
+                return TJS_S_OK;
+            tjs_uint top = height / 2;
+            tjs_int pitch = img->GetPitchBytes();
+            std::vector<tjs_uint32> buf((size_t)width * height);
+            const tjs_uint8 *base = (const tjs_uint8 *)img->GetScanLine(0);
+            if(base) {
+                for(tjs_uint y = 0; y < height; y++)
+                    memcpy(&buf[(size_t)y * width], base + (size_t)y * pitch,
+                           (size_t)width * 4);
+            }
+            for(tjs_uint y = 0; y < top; y++) {
+                const tjs_uint32 *src = &buf[(size_t)(top + y) * width];
+                tjs_uint32 *dst = &buf[(size_t)y * width];
+                for(tjs_uint x = 0; x < width; x++) {
+                    tjs_uint32 a = (src[x] >> 16) & 0xff; // blue channel
+                    dst[x] = (dst[x] & 0x00ffffff) | (a << 24);
+                }
+            }
+            img->Update(buf.data(), (unsigned int)(width * 4), 0, 0,
+                        (tjs_int)width, (tjs_int)height);
+            ni->SetImageModified(true);
+            ni->UpdateByScript();
+            return TJS_S_OK;
+        }
+    };
+
+    // Layer.copyRightBlueToLeftAlpha(): the layer bitmap is 2W x H — copy
+    // the BLUE channel of each right-half pixel into the ALPHA channel of
+    // the corresponding left-half pixel.
+    class tCopyRightBlueToLeftAlphaFunction : public tTJSDispatch {
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+
+            if(result)
+                result->Clear();
+
+            tTJSNI_Layer *ni = tTJSNI_Layer::FromObject(objthis);
+            tTVPBaseTexture *img = ni ? ni->GetMainImage() : nullptr;
+            if(!img)
+                return TJS_S_OK;
+
+            tjs_uint width = img->GetWidth();
+            tjs_uint height = img->GetHeight();
+            if(width < 2)
+                return TJS_S_OK;
+            tjs_uint left = width / 2;
+            tjs_int pitch = img->GetPitchBytes();
+            std::vector<tjs_uint32> buf((size_t)width * height);
+            const tjs_uint8 *base = (const tjs_uint8 *)img->GetScanLine(0);
+            if(base) {
+                for(tjs_uint y = 0; y < height; y++)
+                    memcpy(&buf[(size_t)y * width], base + (size_t)y * pitch,
+                           (size_t)width * 4);
+            }
+            for(tjs_uint y = 0; y < height; y++) {
+                tjs_uint32 *row = &buf[(size_t)y * width];
+                for(tjs_uint x = 0; x < left; x++) {
+                    tjs_uint32 a = (row[left + x] >> 16) & 0xff; // blue channel
+                    row[x] = (row[x] & 0x00ffffff) | (a << 24);
+                }
+            }
+            img->Update(buf.data(), (unsigned int)(width * 4), 0, 0,
+                        (tjs_int)width, (tjs_int)height);
+            ni->SetImageModified(true);
+            ni->UpdateByScript();
+            return TJS_S_OK;
+        }
+    };
+
     // Layer.clipAlphaRect(x, y, srcLayer, sx, sy, w, h, mode = 0):
     // Clip this layer with the mask carried by srcLayer's ALPHA channel,
     // over this layer's current clip rectangle. Same operation as the
@@ -953,10 +1128,49 @@ namespace {
         }
     };
 
+    // System.fetchImageSize(storage) -> [width, height] or void
+    // Used by the game's scale-image loader to pre-size layers without a
+    // full graphic load. Implemented with a full TVPLoadGraphic decode into
+    // a scratch bitmap (header-only probing would need per-format parsers).
+    class tFetchImageSizeFunction : public tTJSDispatch {
+        tjs_error FuncCall(tjs_uint32 flag, const tjs_char *membername,
+                           tjs_uint32 *hint, tTJSVariant *result,
+                           tjs_int numparams, tTJSVariant **param,
+                           iTJSDispatch2 *objthis) {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+
+            if(numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+
+            if(result)
+                result->Clear();
+
+            try {
+                ttstr name = TVPNormalizeStorageName(ttstr(*param[0]));
+                tTVPBaseTexture bmp(1, 1);
+                TVPLoadGraphic(&bmp, name, 0, 0, 0, glmNormal);
+                iTJSDispatch2 *array = TJSCreateArrayObject();
+                if(array) {
+                    tTJSVariant w((tjs_int64)bmp.GetWidth());
+                    tTJSVariant h((tjs_int64)bmp.GetHeight());
+                    array->PropSetByNum(TJS_MEMBERENSURE, 0, &w, array);
+                    array->PropSetByNum(TJS_MEMBERENSURE, 1, &h, array);
+                    *result = tTJSVariant(array, array);
+                    array->Release();
+                }
+            } catch(...) {
+                // unhandled / missing storage: leave result void
+            }
+            return TJS_S_OK;
+        }
+    };
+
 } // namespace
 
 //---------------------------------------------------------------------------
-// Attach members to the global Storages / Scripts native classes on link
+// Attach members to the global Storages / Scripts / Layer native classes on
+// link
 //---------------------------------------------------------------------------
 static void PostRegistCallback() {
     iTJSDispatch2 *global = TVPGetScriptDispatch();
@@ -1009,19 +1223,42 @@ static void PostRegistCallback() {
         }
     }
 
-    // Layer (clipAlphaRect: the clip-image member of the games' affine layers;
-    // semantics of the original PackinOne.dll).
+    // Layer (alpha-movie frame helpers; original DLL provider, verified via
+    // UTF-16 registration strings in the shipped PackinOne.dll).
     // NOTE: flags must be 0 (NOT TJS_STATICMEMBER): native-class members are
-    // copied into each instance at creation only when non-static, and this one
-    // is called on Layer instances (layer.clipAlphaRect(...)).
+    // copied into each instance at creation only when non-static, and these
+    // are called on Layer instances (targetLayer.fillAlpha() etc.)
     tTJSVariant layer;
     hr = global->PropGet(0, TJS_W("Layer"), nullptr, &layer, global);
     if(TJS_SUCCEEDED(hr)) {
         auto *cls = static_cast<tTJSNativeClass *>(layer.AsObjectNoAddRef());
         if(cls) {
             TJSNativeClassRegisterNCM(
+                cls, TJS_W("fillAlpha"), new tFillAlphaFunction(),
+                cls->getClassName().c_str(), nitMethod, 0);
+            TJSNativeClassRegisterNCM(cls, TJS_W("copyBottomBlueToTopAlpha"),
+                                      new tCopyBottomBlueToTopAlphaFunction(),
+                                      cls->getClassName().c_str(), nitMethod,
+                                      0);
+            TJSNativeClassRegisterNCM(cls, TJS_W("copyRightBlueToLeftAlpha"),
+                                      new tCopyRightBlueToLeftAlphaFunction(),
+                                      cls->getClassName().c_str(), nitMethod,
+                                      0);
+            TJSNativeClassRegisterNCM(
                 cls, TJS_W("clipAlphaRect"), new tClipAlphaRectFunction(),
                 cls->getClassName().c_str(), nitMethod, 0);
+        }
+    }
+
+    // System (fetchImageSize for pre-loading size probes)
+    tTJSVariant system;
+    hr = global->PropGet(0, TJS_W("System"), nullptr, &system, global);
+    if(TJS_SUCCEEDED(hr)) {
+        auto *cls = static_cast<tTJSNativeClass *>(system.AsObjectNoAddRef());
+        if(cls) {
+            TJSNativeClassRegisterNCM(
+                cls, TJS_W("fetchImageSize"), new tFetchImageSizeFunction(),
+                cls->getClassName().c_str(), nitMethod, TJS_STATICMEMBER);
         }
     }
 
