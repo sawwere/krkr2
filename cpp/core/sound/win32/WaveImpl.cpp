@@ -1513,10 +1513,14 @@ tTVPWaveSoundBufferThread::tTVPWaveSoundBufferThread() :
 tTVPWaveSoundBufferThread::~tTVPWaveSoundBufferThread() {
     SetPriority(ttpNormal);
     Resume();
+    // Terminate() must come before WaitFor(): Execute() loops until the
+    // terminated flag is set. Joining first waits forever for a thread that
+    // is never told to stop -- this hung every shutdown (window close,
+    // Cmd+Q) and every removal of the last wave sound buffer.
+    Terminate();
     Event.Set();
     WaitFor();
     EventQueue.Deallocate();
-    Terminate();
 }
 
 //---------------------------------------------------------------------------
